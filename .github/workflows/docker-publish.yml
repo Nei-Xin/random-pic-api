@@ -2,14 +2,42 @@ name: Build and Push Docker Image
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [main, master, 'refactor/**']
+  pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   IMAGE_NAME: random-pic-api
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - name: Check Go code and HTTP compatibility
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+      - name: Test the default container with the sample gallery
+        run: |
+          docker compose up -d --build --wait --wait-timeout 90
+          curl -fsS http://localhost:8080/healthz
+          curl -fsS 'http://localhost:8080/pc/?type=img' -o /dev/null
+          curl -fsS 'http://localhost:8080/mobile/?type=img' -o /dev/null
+      - name: Stop the test container
+        if: always()
+        run: docker compose down
+
   build-and-push:
+    needs: check
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
 
     steps:

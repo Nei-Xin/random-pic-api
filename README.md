@@ -1,64 +1,102 @@
-### 搭建一个简单的随机图片API，支持Docker部署
+# Random Pic API
 
-### 更新
+[![Docker 构建](https://github.com/Nei-Xin/random-pic-api/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/Nei-Xin/random-pic-api/actions/workflows/docker-publish.yml)
+[![Docker Pulls](https://img.shields.io/docker/pulls/neixin/random-pic-api)](https://hub.docker.com/r/neixin/random-pic-api)
+[![License](https://img.shields.io/github/license/Nei-Xin/random-pic-api)](LICENSE)
 
-#### 2026.10.22
+用 Go 标准库实现的随机图片 API。服务直接从本地目录选图，无需数据库或图片清单，可以通过 Docker 部署，也可以直接运行编译好的二进制文件。
 
-- Docker 基础镜像固定为 `php:8.5.12-cli-alpine`，包含 CVE-2026-109618、CVE-2026-109619 的官方修复。
-- 关闭本项目不需要的文件上传和 POST 表单自动解析；构建时验证 PHP 版本、配置和 PHP 文件语法，CI 构建时拉取基础镜像。
-- 已运行的容器需要重新构建或拉取修复后的镜像并重建容器，更新源码本身不会升级正在运行的 PHP。
+横图和竖图分别存放在两个目录里。同一个地址可以根据访问设备返回不同方向的图片，也可以通过 `/pc/` 和 `/mobile/` 固定方向。
 
-#### 2026.8.8
+## 为什么从 PHP 迁移到 Go
 
-##### 新增
+这次决定用 Go 重写，主要是因为我担心 PHP 运行时频繁曝出安全漏洞。随机图片 API 部署后往往一跑就是很久，平时也很少需要改动。如果没能及时跟上安全更新，服务就可能一直带着已知漏洞暴露在公网。
 
-- 支持递归遍历图片目录，可以在横屏和竖屏目录中使用任意层级的子目录组织图片。
-- 使用相对路径识别图片，不同子目录中可以存在同名图片。
+[2026 年 10 月](https://github.com/Nei-Xin/random-pic-api/commit/22ceae0)，我就曾为了修复两个 PHP 漏洞更新项目的基础镜像。考虑到选图和返回图片这些功能用 Go 标准库就能实现，我决定去掉对 PHP 环境的依赖，把整个服务编译成一个可执行文件。
 
-#### 2024.5.27
+## 接口与在线演示
 
-##### 新增
+| 接口 | 选图方式 | 在线演示 |
+| --- | --- | --- |
+| `GET /` | 根据 User-Agent 判断设备，移动设备用竖图，其他设备用横图 | [自动选择](https://api.neix.in/random) |
+| `GET /pc/` | 从 `landscape/` 随机选一张横图 | [随机横图](https://api.neix.in/random/pc) |
+| `GET /mobile/` | 从 `portrait/` 随机选一张竖图 | [随机竖图](https://api.neix.in/random/mobile) |
 
-- /pc路径，显示横屏图片，例如：[https://api.neix.in/random/pc](https://api.neix.in/random/pc)
+<p align="center">
+  <a href="https://api.neix.in/random/pc"><img src="https://api.neix.in/random/pc/?type=img" alt="随机横图预览" width="71%" align="middle"></a>
+  <a href="https://api.neix.in/random/mobile"><img src="https://api.neix.in/random/mobile/?type=img" alt="随机竖图预览" width="25%" align="middle"></a>
+</p>
 
-![https://api.neix.in/random/pc](https://api.neix.in/random/pc)
+GitHub 可能会缓存上面的图片。点击任意一张进入在线演示，刷新演示页即可重新选图。
 
-- /mobile，显示竖屏图片，例如：[https://api.neix.in/random/mobile](https://api.neix.in/random/mobile)
+在网页中引用图片时，加上 `?type=img` 可以直接获取图片文件。
 
-![https://api.neix.in/random/mobile](https://api.neix.in/random/mobile)
+```html
+<img src="https://api.neix.in/random/?type=img" alt="随机图片">
+```
 
-- 镜像大小减小了
+三个接口都支持以下可选参数。
 
-#### 简介
+- `type=img` 直接返回图片。省略时，仅当请求头 `Accept` 包含 `text/html` 才返回预览页。
+- `file` 指定当前图片目录下的相对路径，省略时随机选图。例如 `/pc/?type=img&file=nature%2Flake.jpg` 对应 `landscape/nature/lake.jpg`。
 
-随机图片 API 是一种允许开发者从一个图片库或者指定的目录中获取随机图片的接口。这种 API 通常用于网站、移动应用程序或其他软件中，以便动态地展示随机图片，例如用作背景图片、占位图、或者其他需要随机化内容的场景。
+图片接口支持 `GET` 和 `HEAD`。预览页不缓存，图片默认允许缓存 1 小时，支持 `ETag` 和 `Last-Modified`。指定文件不存在时返回 404，所选目录没有可用图片时返回 503。
 
-### 在线体验
+## 图片目录
 
-[https://api.neix.in/random](https://api.zzii.de/random)
+每次请求只扫描选中的目录及其子目录。增删图片后，下次请求就会生效，无需重启服务。
 
-![https://api.neix.in/random](https://api.neix.in/random)
+- **图片格式** 支持 WebP、JPG、JPEG、PNG 和 GIF，扩展名不区分大小写。
+- **目录结构** 支持多级子目录，按相对路径区分同名文件，扫描时跳过符号链接。
+- **图片方向** 由存放目录决定。服务直接返回原图，不裁剪或转码。
 
-### 特性
+使用仓库自带的 [Docker Compose 配置](docker-compose.yml) 时，图片按以下方式挂载。
 
-- 图片随机展示
-- 设备适配：通过检测用户代理字符串，判断访问设备是手机还是电脑，并根据设备类型选择对应的图片文件夹路径。
-- 递归目录：自动遍历横屏和竖屏目录下的所有子目录，无需将图片全部放在目录第一层。
-- 图片格式支持：webp,jpg,jpeg,png,gif
+| 本地目录 | 容器内目录 | 用途 |
+| --- | --- | --- |
+| `photos/landscape/` | `/var/www/html/landscape/` | 横图 |
+| `photos/portrait/` | `/var/www/html/portrait/` | 竖图 |
 
-### 部署
+<details>
+<summary>可选工具 · 批量分类并转换为 WebP</summary>
 
-#### PHP
+[classify.py](classify.py) 可以在导入图库前按尺寸整理图片。宽度大于高度的图片归入横图目录，其余归入竖图目录，包括正方形图片。
 
-将程序放到 PHP 和 Nginx 环境中，并配置横屏和竖屏图片目录。
+修改脚本末尾的输入目录 `input_folder` 和输出目录 `output_folder_landscape`、`output_folder_portrait`，确认目录存在后运行以下命令。
 
-根据 [PHP 官方安全公告](https://www.php.net/archive/2026.php#2026-10-21-5)，PHP 8.2、8.3、8.4、8.5 分支分别至少需要 **8.2.35、8.3.36、8.4.27、8.5.12**（或发行商明确包含这两个漏洞修复的补丁包）。推荐使用 PHP 8.5.12 或同分支更新的安全版本。升级后重启所有 PHP-FPM / Web 服务进程，并确认处理 Web 请求的 PHP 已更新；命令行 PHP 可能与 Web 服务使用不同版本。
+```bash
+python3 -m pip install Pillow
+python3 classify.py
+```
 
-可将 `docker/php-security.ini` 中的配置加入该站点实际使用的 PHP 配置后重启服务。关闭上传和 POST 解析是额外加固，不能替代 PHP 升级。
+脚本只处理输入目录第一层、扩展名为小写 `.jpg`、`.jpeg` 或 `.png` 的文件。转换后同名文件会相互覆盖，例如同一输出目录下的 `lake.jpg` 和 `lake.png` 都会生成 `lake.webp`。
 
-#### Docker
+</details>
 
-```yml
+## 部署
+
+### Docker Compose
+
+仓库包含示例图片，安装 Git、Docker 和 Docker Compose 后即可从源码构建并启动。
+
+```bash
+git clone https://github.com/Nei-Xin/random-pic-api.git
+cd random-pic-api
+docker compose up -d --build
+```
+
+启动后打开 [http://localhost:8080/](http://localhost:8080/) 预览图片。`/healthz` 只检查服务是否响应，验证图库时可以再请求一张横图。
+
+```bash
+curl -f http://localhost:8080/healthz
+curl -f 'http://localhost:8080/pc/?type=img' -o random-image
+```
+
+### Docker Hub
+
+[neixin/random-pic-api](https://hub.docker.com/r/neixin/random-pic-api) 提供 `linux/amd64` 和 `linux/arm64` 镜像。使用现成镜像时，只需准备 `compose.yaml` 和自己的图库。
+
+```yaml
 services:
   random-api:
     image: neixin/random-pic-api:latest
@@ -68,129 +106,42 @@ services:
     volumes:
       - ./photos/portrait:/var/www/html/portrait:ro
       - ./photos/landscape:/var/www/html/landscape:ro
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
 ```
 
-上面的配置会直接使用 Docker Hub 中的镜像，启动命令：
+在 `compose.yaml` 同级目录下创建 `photos/landscape/` 和 `photos/portrait/`，各放入至少一张图片，然后运行 `docker compose up -d`。
+
+已有图库可以直接修改 `volumes` 中的本地路径。容器以 UID/GID `65532:65532` 运行，请确保该用户能进入各级图片目录并读取文件。
+
+### 直接运行 Go 服务
+
+使用 Go 1.25 或更新版本，在仓库根目录编译并启动。
 
 ```bash
-docker compose up -d
+go build -o random-pic-api .
+./random-pic-api -listen 127.0.0.1:8080 -root ./photos
 ```
 
-项目内提供的 `docker-compose.yml` 使用当前源码和 `Dockerfile` 构建本地镜像，适合开发或自行修改代码后部署：
+`-listen` 默认是 `:8080`，`-root` 默认是 `./photos`，指向包含 `landscape/` 和 `portrait/` 的上级目录。预览页已嵌入程序，部署时只需二进制文件和图库。
+
+## 从旧版升级
+
+原有的图片目录、请求参数和图片直链可以继续使用。`/index.php`、`/pc/index.php` 和 `/mobile/index.php` 也由 Go 直接处理。
+
+- **Docker** 保留原来的 `8080:80` 映射和两个只读挂载。升级前检查图库权限。使用仓库源码时，同步代码后运行 `docker compose up -d --build`。使用 Docker Hub 时，等新版镜像发布后运行 `docker compose pull` 和 `docker compose up -d`。
+- **Nginx + PHP-FPM** 需要启动 Go 服务，将原 API 路径反向代理到 Go 的监听地址。原来放在站点根目录下的图库可以通过 `-root` 指向，建议将程序放在网站公开目录之外。仅能运行 PHP 的主机无法运行新版。旧版源码见 [708ae46](https://github.com/Nei-Xin/random-pic-api/tree/708ae46c9f644756ac80102a1d692cd37178b0cd)。
+
+## 开发与测试
 
 ```bash
-docker compose up -d --build
+go vet ./...
+go test -race ./...
 ```
 
-#### 更新已有部署以应用安全修复
+---
 
-使用本仓库源码构建（项目内的 `docker-compose.yml`）：
-
-```bash
-docker compose build --pull --no-cache
-docker compose up -d --force-recreate
-docker compose exec random-api php -v
-docker compose exec random-api php -r 'var_export(["file_uploads" => ini_get("file_uploads"), "enable_post_data_reading" => ini_get("enable_post_data_reading")]);'
-```
-
-确认 PHP 为 8.5.12，两个配置均为关闭状态（空字符串或 `"0"`）。后续安全更新需要同步更新 `Dockerfile` 中固定的 PHP 镜像版本并重新构建。
-
-使用 Docker Hub 镜像的部署，在本次修改构建并发布到 Docker Hub 后执行：
-
-```bash
-docker compose pull
-docker compose up -d --force-recreate
-docker compose exec random-api php -v
-```
-
-同样确认运行中的 PHP 为已修复版本；只重启旧容器不会更新镜像中的 PHP。
-
-图片可以按分类存放在任意层级的子目录中，例如：
-
-```text
-photos/
-├─ landscape/
-│  ├─ nature/
-│  │  ├─ mountain.jpg
-│  │  └─ lake.webp
-│  └─ city/
-│     └─ night.png
-└─ portrait/
-   ├─ people/
-   │  └─ portrait.jpg
-   └─ wallpaper/
-      └─ phone.webp
-```
-
-程序会递归扫描 `/var/www/html/portrait` 和 `/var/www/html/landscape`。不要将整个图片主目录挂载到 `/var/www/html`，否则会覆盖容器内的程序文件。
-
-### 图片处理
-
-#### 代码
-
-```py
-from PIL import Image
-import os
-
-# 检查图片方向
-def get_image_orientation(image_path):
-    with Image.open(image_path) as img:
-        width, height = img.size
-        return "landscape" if width > height else "portrait"
-
-# 转换图片为 WebP 格式
-def convert_to_webp(image_path, output_folder, max_pixels=178956970):
-    try:
-        with Image.open(image_path) as img:
-            # Check image size
-            width, height = img.size
-            if width * height > max_pixels:
-                print(f"Skipping {image_path} because it exceeds the size limit.")
-                return
-            
-            # Save the image as WebP
-            output_path = os.path.join(output_folder, os.path.splitext(os.path.basename(image_path))[0] + ".webp")
-            img.save(output_path, "webp")
-    except Exception as e:
-        print(f"Failed to convert {image_path}: {e}")
-
-# 遍历文件夹中的图片
-def process_images(input_folder, output_folder_landscape, output_folder_portrait):
-    for filename in os.listdir(input_folder):
-        if filename.endswith(('.jpg', '.jpeg', '.png')):
-            image_path = os.path.join(input_folder, filename)
-            orientation = get_image_orientation(image_path)
-            try:
-                if orientation == "landscape":
-                    convert_to_webp(image_path, output_folder_landscape)
-                else:
-                    convert_to_webp(image_path, output_folder_portrait)
-            except Exception as e:
-                print(f"Error processing {image_path}: {e}. Skipping this image.")
-
-# 指定输入和输出文件夹
-input_folder = "/root/photos"
-output_folder_landscape = "/root/landscape"
-output_folder_portrait = "/root/portrait"
-
-# 执行转换
-process_images(input_folder, output_folder_landscape, output_folder_portrait)
-```
-
-#### 作用
-
-将横屏和竖屏的图片分开，并转化为webp格式，使用时注意修改文件路径
-
-### 赞助
-感谢 [YXVM](https://yxvm.com/) 对本项目的支持！
-### 最后
-
-如果觉得还不错的话，可以点个star
-
-个人博客地址：[极客与乐趣](https://blog.gckjoy.com/)
-
-
-## Star History
+[MIT 许可证](LICENSE) · [更新记录](https://github.com/Nei-Xin/random-pic-api/commits/main/) · [作者博客「旅途之庭 - Arkie」](https://blog.gckjoy.com/)
 
 [![Star History Chart](https://api.star-history.com/svg?repos=Nei-Xin/random-pic-api&type=Date)](https://www.star-history.com/#Nei-Xin/random-pic-api&Date)
-

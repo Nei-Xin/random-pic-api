@@ -5,8 +5,12 @@ services:
       dockerfile: Dockerfile
     image: random-pic-api:local
     restart: unless-stopped
+    user: "${RANDOM_PIC_USER:-65532:65532}"
     ports:
       - "8080:80"
     volumes:
       - ./photos/portrait:/var/www/html/portrait:ro
       - ./photos/landscape:/var/www/html/landscape:ro
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
